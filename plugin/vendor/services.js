@@ -112,8 +112,10 @@ export function sketchFor(keys, catalog) {
 }
 
 const INJECT_RE = /export\s+const\s+inject\s*=\s*(\[[^\]]*\])/
-const CTX_USE_RE = /\bctx\.([A-Za-z_$][\w$]*)/g
-const CTX_CALL_RE = /\bctx\.([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\s*[(<]/g
+// Optional chaining changes whether a missing method throws, not which
+// statically spelled Service/method the source is trying to use.
+const CTX_USE_RE = /\bctx(?:\?\.|\.)([A-Za-z_$][\w$]*)/g
+const CTX_CALL_RE = /\bctx(?:\?\.|\.)([A-Za-z_$][\w$]*)(?:\?\.|\.)([A-Za-z_$][\w$]*)\s*(?:\?\.\s*)?[(<]/g
 
 /** Cordis context members that every plugin has; they are not Host Services. */
 const CONTEXT_BUILTINS = new Set([
@@ -246,7 +248,7 @@ function stripComments(source) {
 export function inspectToolRegistrations(source) {
   // Strip comments first: a JSDoc line mentioning the call is not a call.
   const code = stripComments(source)
-  const anchors = [...code.matchAll(/ctx\.tools\.register\s*\(/g)]
+  const anchors = [...code.matchAll(/\bctx(?:\?\.|\.)tools(?:\?\.|\.)register\s*(?:\?\.\s*)?\(/g)]
   if (anchors.length === 0) return { looksLikeTool: false, declaresOutput: true }
 
   let allDeclare = true

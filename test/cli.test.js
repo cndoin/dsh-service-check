@@ -267,3 +267,51 @@ test('doctor --strict checks runtime JS even if a declaration file is listed fir
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('doctor --strict checks optional-chained Service calls and tool registrations', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsc-optional-service-'))
+  try {
+    const target = join(dir, 'bundle')
+    await scaffold(target, { kind: 'tool', id: 'optional-fixture', name: 'optional-fixture' })
+    const source = join(target, 'index.js')
+    const { pathToFileURL } = await import('node:url')
+    let serial = 0
+    const setSource = async (body, inject = true) => {
+      await writeFile(source, `${inject ? "export const inject = ['tools']\n" : ''}export function apply(ctx) { ${body} }\n`)
+      return import(`${pathToFileURL(source).href}?case=${serial++}`)
+    }
+    for (const expression of ['ctx.tools?.registr', 'ctx?.tools.registr', 'ctx.tools.registr?.', 'ctx?.tools?.registr?.']) {
+      const module = await setSource(`${expression}({})`)
+      let calls = 0
+      // Only a synthetic service is present. Optional calls on a misspelled
+      // method can quietly do nothing, while ordinary access might throw.
+      if (expression.endsWith('?.')) {
+        module.apply({ tools: { register() { calls++ } } })
+        assert.equal(calls, 0)
+      }
+      const result = run(['doctor', target, '--json', '--strict'])
+      assert.equal(result.code, 1, `${expression}: ${result.stdout}`)
+      const [report] = JSON.parse(result.stdout)
+      assert.ok(report.diagnostics.some(d => d.rule === 'service/unknown-method' && /registr/.test(d.message)), expression)
+    }
+
+    await setSource('ctx?.tools?.register?.({ name: "synthetic" })')
+    const missingOutput = run(['doctor', target, '--json', '--strict'])
+    assert.equal(missingOutput.code, 1)
+    assert.ok(JSON.parse(missingOutput.stdout)[0].diagnostics.some(d => d.rule === 'tool/output-missing'))
+
+    await setSource('ctx?.tools?.register?.({ name: "synthetic", output: { schema: {}, render() {} } })', false)
+    const missingInject = run(['doctor', target, '--json', '--strict'])
+    assert.equal(missingInject.code, 1)
+    assert.ok(JSON.parse(missingInject.stdout)[0].diagnostics.some(d => d.rule === 'service/inject-missing'))
+
+    const valid = await setSource('ctx?.tools?.register?.({ name: "synthetic", output: { schema: {}, render() {} } })')
+    let calls = 0
+    valid.apply({ tools: { register() { calls++ } } })
+    assert.equal(calls, 1)
+    const ok = run(['doctor', target, '--json', '--strict'])
+    assert.equal(ok.code, 0, ok.stdout + ok.stderr)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
