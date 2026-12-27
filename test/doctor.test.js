@@ -131,3 +131,17 @@ test('scaffold refuses to overwrite an existing directory', async () => {
     await scaffold(target, { name: 'demo', force: true })
   })
 })
+
+test('a dynamic patch row name remains unevaluated and a malformed row name is diagnosed', async () => {
+  await withTemp(async (root) => {
+    await writeFile(join(root, 'package.json'), JSON.stringify({
+      name: 'x', version: '1.0.0', type: 'module',
+      dsh: { bundle: { patch: './cordis.patch.yml' } },
+    }))
+    await writeFile(join(root, 'cordis.patch.yml'), "- insert:\n    - id: dynamic\n      name: !!js getName()\n    - id: invalid\n      name: [a, b]\n")
+    const result = await checkBundle(root, io)
+    assert.ok(result.diagnostics.some((d) => d.rule === 'row/name-dynamic' && d.severity === 'info'))
+    assert.ok(result.diagnostics.some((d) => d.rule === 'row/name-shape' && d.severity === 'error'))
+    assert.equal(result.ok, false)
+  })
+})

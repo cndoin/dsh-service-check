@@ -524,14 +524,15 @@ to look at rather than only that something is wrong.
 | `row/id` | error | a row has no `id` |
 | `row/id-duplicate` | error | two rows share one `id` |
 | `row/name` | error | a row has no `name` |
-| `row/name-shape` | error | the `name` is an absolute path rather than a specifier |
+| `row/name-shape` | error | the `name` is not a string or is an absolute path rather than a specifier |
+| `row/name-dynamic` | info | a `!!js` name is dynamic and its target was not statically checked |
 | `row/name-relative` | error | a relative `name` resolves to no file in the package |
 | `row/name-generated` | info | the relative `name` is build output, absent until the package is built |
 | `row/entry` | error | the entry module is missing |
 | `row/entry-built` | info | the entry is build output that is not in the checkout |
 | `row/entry-esm` | error | the entry exports neither `apply` nor a default |
 | `client/platform` | error | `dsh.client.platform` is not `web` |
-| `client/export` | error | `dsh.client` is declared without `exports["./client"]` |
+| `client/export` | error | `dsh.client` is declared without a runtime target for `exports["./client"]` |
 | `client/file` | error | the client file is missing |
 | `client/file-built` | info | the client file is build output absent from a checkout |
 | `client/no-host-row` | warning | a client half without a host row |
