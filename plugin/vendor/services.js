@@ -112,8 +112,10 @@ export function sketchFor(keys, catalog) {
 }
 
 const INJECT_RE = /export\s+const\s+inject\s*=\s*(\[[^\]]*\])/
-const CTX_USE_RE = /\bctx\.([A-Za-z_$][\w$]*)/g
-const CTX_CALL_RE = /\bctx\.([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\s*[(<]/g
+// Optional chaining changes whether a missing method throws, not which
+// statically spelled Service/method the source is trying to use.
+const CTX_USE_RE = /\bctx(?:\?\.|\.)([A-Za-z_$][\w$]*)/g
+const CTX_CALL_RE = /\bctx(?:\?\.|\.)([A-Za-z_$][\w$]*)(?:\?\.|\.)([A-Za-z_$][\w$]*)\s*(?:\?\.\s*)?[(<]/g
 
 /** Cordis context members that every plugin has; they are not Host Services. */
 const CONTEXT_BUILTINS = new Set([
@@ -246,7 +248,7 @@ function stripComments(source) {
 export function inspectToolRegistrations(source) {
   // Strip comments first: a JSDoc line mentioning the call is not a call.
   const code = stripComments(source)
-  const anchors = [...code.matchAll(/ctx\.tools\.register\s*\(/g)]
+  const anchors = [...code.matchAll(/\bctx(?:\?\.|\.)tools(?:\?\.|\.)register\s*(?:\?\.\s*)?\(/g)]
   if (anchors.length === 0) return { looksLikeTool: false, declaresOutput: true }
 
   let allDeclare = true
@@ -492,11 +494,18 @@ export function resolveEntryModule(dir, manifest) {
     const root = exp['.']
     if (typeof root === 'string') candidates.push(root)
     else if (root && typeof root === 'object') {
-      for (const value of Object.values(root)) if (typeof value === 'string') candidates.push(value)
+      // Match the runtime-first selection in doctor.js. Reading a shipped
+      // declaration instead of the JS entry silently bypasses Service checks.
+      const order = ['default', 'import', 'require', 'node', 'browser']
+      for (const key of order) if (typeof root[key] === 'string') candidates.push(root[key])
+      for (const [key, value] of Object.entries(root)) {
+        if (key !== 'types' && !order.includes(key) && typeof value === 'string') candidates.push(value)
+      }
     }
   }
   if (typeof manifest?.main === 'string') candidates.push(manifest.main)
-  for (const candidate of candidates) {
+  const runtime = candidates.filter((c) => !/\.d\.[cm]?ts$/i.test(c))
+  for (const candidate of runtime) {
     const file = join(dir, candidate)
     if (existsSync(file)) return { path: file }
   }
@@ -507,7 +516,6 @@ export function resolveEntryModule(dir, manifest) {
   // says so instead of failing the plugin. Prefer a runtime path over a type
   // declaration: `{ types: "./lib/types/index.d.ts", default: "./lib/index.js" }`
   // lists the .d.ts first, and reporting that as "the entry" is misleading.
-  const runtime = candidates.filter((c) => !/\.d\.[cm]?ts$/i.test(c))
   const chosen = runtime[0] ?? candidates[0]
   if (chosen === undefined) return null
   return { path: join(dir, chosen), built: true }

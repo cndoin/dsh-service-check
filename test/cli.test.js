@@ -209,3 +209,109 @@ test('--strict fails on a warning, because a typo is a warning', async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('doctor emits a complete JSON report for malformed row names and client targets', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsc-malformed-'))
+  try {
+    const malformed = join(dir, 'malformed')
+    const sibling = join(dir, 'sibling')
+    await makeBundle(malformed, {
+      exports: { '.': './index.js', './client': { types: './client.d.ts' } },
+      dsh: { bundle: { patch: './cordis.patch.yml' }, client: { platform: 'web' } },
+    })
+    await writeFile(join(malformed, 'cordis.patch.yml'), '- insert:\n    - id: invalid\n      name: 123\n    - id: valid\n      name: ok-bundle\n')
+    await makeBundle(sibling, { name: 'sibling' })
+    await writeFile(join(sibling, 'cordis.patch.yml'), '- insert:\n    - id: sibling\n      name: sibling\n')
+
+    const result = run(['doctor', dir, '--json', '--strict'])
+    assert.equal(result.code, 1)
+    // Node itself may print environment-specific experimental warnings. The
+    // check must not throw, and stdout must be the complete JSON report.
+    assert.doesNotMatch(result.stderr, /TypeError|ERR_INVALID_ARG_TYPE/)
+    const reports = JSON.parse(result.stdout)
+    assert.equal(reports.length, 2)
+    const bad = reports.find((report) => report.dir === malformed)
+    assert.ok(bad.diagnostics.some((d) => d.rule === 'row/name-shape' && d.severity === 'error'))
+    assert.ok(bad.diagnostics.some((d) => d.rule === 'client/export' && d.severity === 'error'))
+    assert.equal(reports.find((report) => report.dir === sibling).summary.errors, 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('doctor --strict checks runtime JS even if a declaration file is listed first and exists', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsc-types-first-'))
+  try {
+    const target = join(dir, 'bundle')
+    await makeBundle(target, {
+      exports: {
+        '.': { types: './index.d.ts', default: './index.js' },
+        './locale/*.json': './locale/*.json',
+      },
+    })
+    await writeFile(join(target, 'index.d.ts'), 'export declare function apply(): void;\n')
+    // makeBundle does not ship an icon; strict would fail on that unrelated warning.
+    await writeFile(join(target, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>\n')
+    const manifestPath = join(target, 'package.json')
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    manifest.exports['./icon'] = './icon.svg'
+    await writeFile(manifestPath, JSON.stringify(manifest))
+    assert.equal(run(['doctor', target, '--json', '--strict']).code, 0)
+
+    await writeFile(join(target, 'index.js'), "export const inject = ['tools']\nexport function apply(ctx) { ctx.tools.registr({}) }\n")
+    const result = run(['doctor', target, '--json', '--strict'])
+    assert.equal(result.code, 1, result.stdout + result.stderr)
+    const [report] = JSON.parse(result.stdout)
+    assert.ok(report.diagnostics.some((d) => d.rule === 'service/unknown-method' && /registr/.test(d.message)))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('doctor --strict checks optional-chained Service calls and tool registrations', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsc-optional-service-'))
+  try {
+    const target = join(dir, 'bundle')
+    await scaffold(target, { kind: 'tool', id: 'optional-fixture', name: 'optional-fixture' })
+    const source = join(target, 'index.js')
+    const { pathToFileURL } = await import('node:url')
+    let serial = 0
+    const setSource = async (body, inject = true) => {
+      await writeFile(source, `${inject ? "export const inject = ['tools']\n" : ''}export function apply(ctx) { ${body} }\n`)
+      return import(`${pathToFileURL(source).href}?case=${serial++}`)
+    }
+    for (const expression of ['ctx.tools?.registr', 'ctx?.tools.registr', 'ctx.tools.registr?.', 'ctx?.tools?.registr?.']) {
+      const module = await setSource(`${expression}({})`)
+      let calls = 0
+      // Only a synthetic service is present. Optional calls on a misspelled
+      // method can quietly do nothing, while ordinary access might throw.
+      if (expression.endsWith('?.')) {
+        module.apply({ tools: { register() { calls++ } } })
+        assert.equal(calls, 0)
+      }
+      const result = run(['doctor', target, '--json', '--strict'])
+      assert.equal(result.code, 1, `${expression}: ${result.stdout}`)
+      const [report] = JSON.parse(result.stdout)
+      assert.ok(report.diagnostics.some(d => d.rule === 'service/unknown-method' && /registr/.test(d.message)), expression)
+    }
+
+    await setSource('ctx?.tools?.register?.({ name: "synthetic" })')
+    const missingOutput = run(['doctor', target, '--json', '--strict'])
+    assert.equal(missingOutput.code, 1)
+    assert.ok(JSON.parse(missingOutput.stdout)[0].diagnostics.some(d => d.rule === 'tool/output-missing'))
+
+    await setSource('ctx?.tools?.register?.({ name: "synthetic", output: { schema: {}, render() {} } })', false)
+    const missingInject = run(['doctor', target, '--json', '--strict'])
+    assert.equal(missingInject.code, 1)
+    assert.ok(JSON.parse(missingInject.stdout)[0].diagnostics.some(d => d.rule === 'service/inject-missing'))
+
+    const valid = await setSource('ctx?.tools?.register?.({ name: "synthetic", output: { schema: {}, render() {} } })')
+    let calls = 0
+    valid.apply({ tools: { register() { calls++ } } })
+    assert.equal(calls, 1)
+    const ok = run(['doctor', target, '--json', '--strict'])
+    assert.equal(ok.code, 0, ok.stdout + ok.stderr)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

@@ -478,6 +478,20 @@ export async function checkBundle(dir, io) {
       diagnostics.push(diagnostic(SEVERITY.error, 'row/name', `row "${id ?? '(unnamed)'}" has no "name"`))
       continue
     }
+    if (typeof rowName !== 'string') {
+      // The YAML subset also preserves !!js expressions as data. Do not run
+      // them just to determine a dynamic row's name during static analysis.
+      if (!Array.isArray(rowName) && typeof rowName.__js === 'string') {
+        diagnostics.push(
+          diagnostic(SEVERITY.info, 'row/name-dynamic', `row "${id ?? '(unnamed)'}" has a dynamic name; its target was not checked`),
+        )
+      } else {
+        diagnostics.push(
+          diagnostic(SEVERITY.error, 'row/name-shape', `row "${id ?? '(unnamed)'}" name must be a package specifier string`),
+        )
+      }
+      continue
+    }
     if (rowName === name) {
       // Declared by this package: its entry point must exist and be ESM.
       const target = await resolveEntry(dir, manifest, rowName)
@@ -550,6 +564,7 @@ export async function checkBundle(dir, io) {
     if (client.platform !== 'web') {
       diagnostics.push(diagnostic(SEVERITY.error, 'client/platform', 'dsh.client.platform must be "web"'))
     }
+    const target = exportTarget(manifest.exports?.['./client'])
     if (!manifest.exports || !manifest.exports['./client']) {
       diagnostics.push(
         diagnostic(
@@ -559,7 +574,11 @@ export async function checkBundle(dir, io) {
           'The Web page loads the client half through that subpath.',
         ),
       )
-    } else if (!existsSync(join(dir, exportTarget(manifest.exports['./client'])))) {
+    } else if (!target) {
+      diagnostics.push(
+        diagnostic(SEVERITY.error, 'client/export', 'exports["./client"] has no runtime file target'),
+      )
+    } else if (!existsSync(join(dir, target))) {
       // Same distinction as row/entry: a client half that builds to `lib/` is
       // absent from the checkout and present in the published package. It is
       // only a defect when the subpath points at nothing that will ever exist.
@@ -568,7 +587,6 @@ export async function checkBundle(dir, io) {
       // inside a directory a build would produce, and `files` does not publish
       // it either. Reporting every absent client file as info silently accepted
       // a bundle whose client entry was simply misspelled.
-      const target = exportTarget(manifest.exports['./client'])
       const buildOutput = isLikelyBuildOutput(target) || isGitignored(dir, target)
       diagnostics.push(
         buildOutput
